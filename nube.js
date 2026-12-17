@@ -43,6 +43,9 @@
     cola: ls.get("nube_cola", []),             // movimientos que aún no llegan a la nube
     movs: ls.get("nube_movs", []),             // últimos movimientos (para Escanear e Historial)
     resumenPc: ls.get("nube_resumen_pc", null),
+    resumenAct: ls.get("nube_resumen_act", ""),     // M-105 · cuándo publicó el PC su resumen (turno abierto)
+    ventasCola: ls.get("nube_ventas_cola", []),    // M-105 · ventas hechas sin internet, por enviar
+    ventasHechas: ls.get("nube_ventas_hechas", {}), // M-105 · id de la venta → folio C-n que asignó la nube
     conteo: ls.get("nube_conteo", null),       // último inventario abierto que se vio
     movHoy: ls.get("nube_mov_hoy", 0),
     ultimaSync: ls.get("nube_ultima", ""),
@@ -250,7 +253,9 @@
 
   /* ---------------- catálogo y cola ---------------- */
   function pendienteDe(id) {
-    return N.cola.reduce((a, m) => a + (m.producto_id === id ? m.cantidad : 0), 0);
+    // movimientos y ventas (M-105) que este teléfono aún no envía
+    return N.cola.reduce((a, m) => a + (m.producto_id === id ? m.cantidad : 0), 0) -
+      N.ventasCola.reduce((a, v) => a + v.items.reduce((b, i) => b + (i.producto_id === id ? i.cant : 0), 0), 0);
   }
   // producto como lo ve la app: stock de la nube + lo que este teléfono aún no envía
   function ver(p) {
@@ -362,6 +367,53 @@
     }
   }
 
+  /* M-105 · ventas del celular: se registran en la nube con su id (no se duplican si se reenvían) */
+  async function enviarVentas() {
+    while (N.ventasCola.length) {
+      const v = N.ventasCola[0];
+      try {
+        const r = await rpc("registrar_venta_celular", {
+          p_id: v.id, p_fecha: v.fecha, p_items: v.items, p_medio: v.medio, p_pagos: v.pagos,
+          p_recibido: v.recibido, p_vuelto: v.vuelto || 0, p_dispositivo: v.dispositivo || "",
+        });
+        N.ventasHechas[v.id] = r && r.folio;
+        const ids = Object.keys(N.ventasHechas);
+        if (ids.length > 60) ids.slice(0, ids.length - 60).forEach(k => delete N.ventasHechas[k]);
+        ls.set("nube_ventas_hechas", N.ventasHechas);
+        N.ventasCola.shift();
+        ls.set("nube_ventas_cola", N.ventasCola);
+        N.version++;
+      } catch (e) {
+        if (e.status && e.status < 500 && e.status !== 401) {
+          N.rechazados.push({ ...v, error: e.message });
+          ls.set("nube_rechazados", N.rechazados);
+          N.ventasCola.shift();
+          ls.set("nube_ventas_cola", N.ventasCola);
+          if (typeof toast === "function") toast("No se pudo registrar una venta: " + e.message, "error");
+          continue;
+        }
+        throw e;
+      }
+    }
+  }
+  async function vender(v) {
+    N.ventasCola.push(v);
+    ls.set("nube_ventas_cola", N.ventasCola);
+    N.version++;
+    try { await sincronizar(); } catch (e) {}
+    return { folio: N.ventasHechas[v.id] || null };
+  }
+  // ¿hay un turno abierto en la caja del PC? (lo publica el servidor del PC en «ajustes»)
+  function turnoPc() {
+    const r = N.resumenPc || {}, t = r.turno || {};
+    const edad = N.resumenAct ? (Date.now() - Date.parse(N.resumenAct)) / 60000 : 1e9;
+    return { abierto: !!t.abierto && r.fecha === hoyLocal(), turno: t.turno, resp: t.resp || "", edad, enLinea: N.enLinea };
+  }
+  async function refrescarTurno() {
+    try { await bajarResumenPc(); } catch (e) {}
+    return turnoPc();
+  }
+
   async function bajarMovimientos() {
     const t = await sb("movimientos?select=id,fecha,producto_id,tipo,cantidad,stock_nuevo,dispositivo,nota,origen&order=fecha.desc&limit=200");
     N.movs = t || [];
@@ -374,7 +426,9 @@
     const t = await sb("ajustes?clave=eq.resumen_pc&select=valor,actualizado");
     if (t && t[0]) {
       N.resumenPc = t[0].valor;
+      N.resumenAct = t[0].actualizado;
       ls.set("nube_resumen_pc", N.resumenPc);
+      ls.set("nube_resumen_act", N.resumenAct);
     }
   }
 
@@ -390,6 +444,7 @@
     N.sincronizando = (async () => {
       N.ultimoIntento = Date.now();
       try {
+        await enviarVentas();                  // M-105
         await enviarCola();
         const cambios = await bajarProductos();
         const extra = Date.now() - N.ultimoExtra > 30000;
@@ -722,14 +777,15 @@
     const quien = N.perfil ? `${N.perfil.nombre || (N.sesion && N.sesion.email) || ""} (${ROL[N.perfil.rol] || N.perfil.rol})` : "";
     const cuando = N.ultimaSync ? fechaLocal(N.ultimaSync).slice(11, 16) : "—";
     return `Conectado a la nube (Supabase) como <b>${quien.replace(/[<>&]/g, "")}</b> · al día a las ${cuando}` +
-      (N.cola.length ? ` · <b>${N.cola.length}</b> movimiento(s) esperando internet` : "");
+      (N.cola.length ? ` · <b>${N.cola.length}</b> movimiento(s) esperando internet` : "") +
+      (N.ventasCola.length ? ` · <b>${N.ventasCola.length}</b> venta(s) esperando internet` : "");
   }
 
   // M-77 · administrador y supervisor (creador) pueden todo; el cajero no edita productos existentes,
   // no usa el conteo exacto ni abre/cierra inventarios (la base lo exige igual; esto solo oculta botones)
   const esSupervisor = () => !!(N.perfil && ["admin", "creador"].includes(N.perfil.rol));
 
-  window.NUBE = { api, infoConexion, sincronizar, urlFoto, esSupervisor, estado: () => N };
+  window.NUBE = { api, infoConexion, sincronizar, urlFoto, esSupervisor, estado: () => N, vender, turnoPc, refrescarTurno, hoyLocal };
 
   /* ---------------- arranque ---------------- */
   prepararLogin();
@@ -738,7 +794,7 @@
   const bs = document.getElementById("btn-salir");
   if (bs) {
     bs.onclick = () => {
-      if (N.cola.length && !confirm(`Hay ${N.cola.length} movimiento(s) sin enviar. Se enviarán cuando vuelvas a entrar. ¿Salir igual?`)) return;
+      if ((N.cola.length || N.ventasCola.length) && !confirm(`Hay ${N.cola.length + N.ventasCola.length} movimiento(s) o venta(s) sin enviar. Se enviarán cuando vuelvas a entrar. ¿Salir igual?`)) return;
       cerrarSesion("");
     };
   }

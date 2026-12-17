@@ -141,3 +141,25 @@ button,.btn,input,select,a{touch-action:manipulation}
 .informe{width:100%;border-collapse:collapse;margin:6px 0 12px}
 .informe .n{text-align:right}
 .tabs button{font-size:.68rem}
+
+/* M-105 · Vender en el celular */
+.vd-turno{border-radius:10px;padding:9px 12px;margin:10px 0;font-size:.86rem;font-weight:600}
+.vd-turno.ok{background:#e3f3e8;color:#2f6f45}.vd-turno.mal{background:#fbe8e5;color:#b3362a}
+.vd-buscar{width:100%;box-sizing:border-box;margin:4px 0 6px}
+.vd-lista{margin-top:8px}
+.vd-linea{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;background:var(--carta);border-radius:var(--radio);padding:10px 12px;box-shadow:var(--sombra)}
+.vd-nom{font-size:.9rem;font-weight:600;min-width:0}
+.vd-precio{display:block;border:0;background:none;padding:2px 0;color:var(--marca);font:inherit;font-size:.85rem;font-weight:500;text-align:left}
+.vd-precio s{color:var(--suave);font-weight:400}
+.vd-cant{display:flex;align-items:center;gap:8px}.vd-cant button{width:34px;height:34px;border-radius:9px;border:1px solid var(--borde);background:#fff;font-size:1.1rem;touch-action:manipulation}
+.vd-imp{display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-weight:700;font-size:.9rem}
+.vd-x{border:0;background:none;color:var(--suave);font-size:.9rem}
+.vd-aviso{color:#b3362a;font-size:.78rem;font-weight:600}
+.vd-pie{padding:10px 0;margin-top:10px;display:flex;flex-direction:column;gap:8px}
+#v-vender .camara{aspect-ratio:auto;height:150px}#v-vender .camara video{height:100%;object-fit:cover}
+.vd-pie>div{display:flex;justify-content:space-between;align-items:baseline}.vd-pie b{font-size:1.6rem}
+.vd-medios{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.vd-vuelto{background:#e3f3e8;color:#2f6f45;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:1rem}
+.vd-vuelto .mal{color:#b3362a}
+.vd-ticket{background:#fff;border:1px dashed var(--borde);border-radius:10px;padding:10px;font-size:.8rem;white-space:pre-wrap}
+.ancho{width:100%}
