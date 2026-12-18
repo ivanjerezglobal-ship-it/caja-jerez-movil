@@ -1,7 +1,7 @@
 /* Comercializadora Jerez · app del celular por internet (M-71)
    Guarda la app en el teléfono para que abra sin internet. Los datos (Supabase) no pasan por aquí:
    la app los guarda aparte y los sincroniza sola. */
-const CACHE = "caja-jerez-movil-20261218-120854";
+const CACHE = "caja-jerez-movil-20261218-121438";
 const APP = ["./", "index.html", "app.js", "nube.js", "estilo.css", "manifest.webmanifest", "icono.svg"];
 const LECTOR = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
 
@@ -24,7 +24,9 @@ self.addEventListener("fetch", e => {
   // la app: primero internet (para tener siempre la última versión), si no hay, la copia guardada
   if (url.origin === self.location.origin) {
     e.respondWith(
-      fetch(r)
+      // M-108 · «no-cache»: siempre se pregunta al servidor si hay versión nueva (sin usar la copia del navegador,
+      // que GitHub deja guardada hasta 10 minutos); si no cambió, el servidor responde corto y se usa la misma
+      fetch(r.url, { cache: "no-cache" })
         .then(res => {
           const copia = res.clone();
           caches.open(CACHE).then(c => c.put(r, copia));
