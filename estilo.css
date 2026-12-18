@@ -163,3 +163,20 @@ button,.btn,input,select,a{touch-action:manipulation}
 .vd-vuelto .mal{color:#b3362a}
 .vd-ticket{background:#fff;border:1px dashed var(--borde);border-radius:10px;padding:10px;font-size:.8rem;white-space:pre-wrap}
 .ancho{width:100%}
+
+/* M-106 · caja del celular */
+.lnk{border:0;background:none;color:var(--marca);font:inherit;font-weight:700;text-decoration:underline;padding:0 0 0 6px}
+.vd-fila{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--borde)}
+.vd-debe{display:flex;justify-content:space-between;align-items:baseline;margin:12px 0;font-size:1.05rem}
+.vd-debe b{font-size:1.5rem}
+/* M-107 · reporte de compras */
+.cp-cab{display:flex;align-items:center;gap:10px}.cp-cab h2{margin:0}
+.cp-dep{margin:16px 0 6px;font-size:.95rem;color:var(--marca)}
+.cp-linea small{display:block;color:var(--suave);font-size:.78rem}
+.cp-chk{display:flex;gap:8px;align-items:flex-start;font-weight:600}
+.cp-hecho{opacity:.45}.cp-hecho .vd-nom{text-decoration:line-through}
+.cp-texto{width:100%;min-height:50vh;font:inherit}
+#cp .vd-imp small{display:block;color:var(--suave);font-size:.75rem;font-weight:400}
+/* botones de las hojas de Vender, caja y compras (sin el texto blanco de .acciones) */
+.vd-acc{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.vd-acc .btn{min-height:52px}

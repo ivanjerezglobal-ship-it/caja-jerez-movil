@@ -46,6 +46,8 @@
     resumenAct: ls.get("nube_resumen_act", ""),     // M-105 · cuándo publicó el PC su resumen (turno abierto)
     ventasCola: ls.get("nube_ventas_cola", []),    // M-105 · ventas hechas sin internet, por enviar
     ventasHechas: ls.get("nube_ventas_hechas", {}), // M-105 · id de la venta → folio C-n que asignó la nube
+    turnoCel: ls.get("nube_turno_cel", null),     // M-106 · caja propia del celular abierta (o null)
+    ventas30: ls.get("nube_ventas30", null),     // M-107 · unidades vendidas por producto en 30 días
     conteo: ls.get("nube_conteo", null),       // último inventario abierto que se vio
     movHoy: ls.get("nube_mov_hoy", 0),
     ultimaSync: ls.get("nube_ultima", ""),
@@ -375,6 +377,7 @@
         const r = await rpc("registrar_venta_celular", {
           p_id: v.id, p_fecha: v.fecha, p_items: v.items, p_medio: v.medio, p_pagos: v.pagos,
           p_recibido: v.recibido, p_vuelto: v.vuelto || 0, p_dispositivo: v.dispositivo || "",
+          p_turno: v.turno || null,           // M-106 · caja del celular
         });
         N.ventasHechas[v.id] = r && r.folio;
         const ids = Object.keys(N.ventasHechas);
@@ -409,7 +412,44 @@
     const edad = N.resumenAct ? (Date.now() - Date.parse(N.resumenAct)) / 60000 : 1e9;
     return { abierto: !!t.abierto && r.fecha === hoyLocal(), turno: t.turno, resp: t.resp || "", edad, enLinea: N.enLinea };
   }
+  /* M-106 · caja propia del celular: una sola abierta a la vez (la comparten los teléfonos).
+     Abrir y cerrar necesitan internet; vender no (la venta queda en la cola con el id de la caja). */
+  function turnoCel() { return N.turnoCel; }
+  async function refrescarTurnoCel() {
+    N.turnoCel = await rpc("turno_celular_actual", {});
+    ls.set("nube_turno_cel", N.turnoCel);
+    return N.turnoCel;
+  }
+  async function abrirTurnoCel(fondo, den) {
+    const t = await rpc("abrir_turno_celular", { p_id: uuid(), p_fondo: entero(fondo), p_den: den || null, p_dispositivo: dispositivo() });
+    N.turnoCel = { ...t, totales: { tickets: 0, vendido: 0, Efectivo: 0, Tarjeta: 0, Transferencia: 0, esperado: t.fondo } };
+    ls.set("nube_turno_cel", N.turnoCel);
+    N.version++;
+    return N.turnoCel;
+  }
+  async function cerrarTurnoCel(contado, den, nota) {
+    if (!N.turnoCel) throw falla("No hay una caja del celular abierta");
+    await enviarVentas();
+    if (N.ventasCola.length) throw falla("Hay ventas sin enviar: espera a tener internet para cerrar la caja");
+    const r = await rpc("cerrar_turno_celular", { p_id: N.turnoCel.id, p_contado: entero(contado), p_den: den || null, p_nota: nota || "" });
+    N.turnoCel = null;
+    ls.set("nube_turno_cel", null);
+    N.version++;
+    return r;
+  }
+  // M-107 · unidades vendidas por producto en los últimos 30 días (para el reporte de compras); sin internet, lo último guardado
+  async function ventasPorProducto() {
+    try {
+      const filas = await rpc("ventas_por_producto", { p_dias: 30 });
+      N.ventas30 = { fecha: new Date().toISOString(), u: Object.fromEntries((filas || []).map(f => [f.producto_id, f.unidades])) };
+      ls.set("nube_ventas30", N.ventas30);
+    } catch (e) {
+      if (!N.ventas30) throw e;
+    }
+    return N.ventas30;
+  }
   async function refrescarTurno() {
+    try { await refrescarTurnoCel(); } catch (e) {}
     try { await bajarResumenPc(); } catch (e) {}
     return turnoPc();
   }
@@ -451,6 +491,7 @@
         if (cambios || extra) await bajarMovimientos();
         if (extra) {
           await bajarResumenPc();
+          try { await refrescarTurnoCel(); } catch (e) {}   // M-106
           N.ultimoExtra = Date.now();
         }
         if (cambios) N.version++;
@@ -785,7 +826,7 @@
   // no usa el conteo exacto ni abre/cierra inventarios (la base lo exige igual; esto solo oculta botones)
   const esSupervisor = () => !!(N.perfil && ["admin", "creador"].includes(N.perfil.rol));
 
-  window.NUBE = { api, infoConexion, sincronizar, urlFoto, esSupervisor, estado: () => N, vender, turnoPc, refrescarTurno, hoyLocal };
+  window.NUBE = { api, infoConexion, sincronizar, urlFoto, esSupervisor, estado: () => N, vender, turnoPc, refrescarTurno, hoyLocal, turnoCel, refrescarTurnoCel, abrirTurnoCel, cerrarTurnoCel, ventasPorProducto };
 
   /* ---------------- arranque ---------------- */
   prepararLogin();

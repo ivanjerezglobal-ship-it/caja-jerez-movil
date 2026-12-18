@@ -672,6 +672,7 @@ async function refrescarVista() {
     // (no se redibuja mientras se escribe en el buscador de Vender)
     if (S.vista === "vender" && !(document.activeElement && document.activeElement.id === "vd-q")) await pintarVender();
     if (S.vista === "historial") await pintarHistorial();
+    if (S.vista === "comprar" && !(document.activeElement && document.activeElement.id === "cp-q")) await pintarComprar();
     if (S.vista === "ajustes") { await cargarResumen(); pintarAjustes(); }
   } catch (e) { console.warn(e); }
 }
@@ -705,12 +706,12 @@ const vdTotal = () => VD.carrito.reduce((a, i) => a + i.cant * i.precio, 0);
 const nuevoId = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
 
 // el celular vende solo con un turno abierto en la caja del PC
+// M-106 · el celular vende en su propia caja (fondo, ventas y cierre propios, separados de la caja del PC)
 function vdTurno() {
   if (!window.NUBE) return { ok: false, msg: "Para vender, usa la app por internet (con tu usuario)." };
-  const t = window.NUBE.turnoPc();
-  if (!t.abierto) return { ok: false, msg: "No hay un turno abierto en la caja del PC. Abre la caja primero." };
-  if (t.enLinea && t.edad > 25) return { ok: false, msg: `La caja del PC no responde hace ${Math.round(t.edad)} minutos. Revisa que esté encendida.` };
-  return { ok: true, msg: `Turno ${t.turno || ""} abierto${t.resp ? " · " + t.resp : ""}${t.enLinea ? "" : " · sin internet: la venta se enviará al volver"}` };
+  const c = window.NUBE.turnoCel(), enLinea = window.NUBE.estado().enLinea !== false;
+  if (!c) return { ok: false, abrir: true, msg: "La caja del celular está cerrada. Ábrela para vender." };
+  return { ok: true, caja: c, msg: `Caja celular ${c.numero} abierta · ${c.abre_nombre || ""}${enLinea ? "" : " · sin internet: la venta se enviará al volver"}` };
 }
 
 async function pintarVender() {
@@ -719,7 +720,8 @@ async function pintarVender() {
   if (window.NUBE && Date.now() - (VD.turnoVisto || 0) > 20000) { VD.turnoVisto = Date.now(); await window.NUBE.refrescarTurno(); }
   const t = vdTurno(), tot = vdTotal();
   cont.innerHTML = `
-    <div class="vd-turno ${t.ok ? "ok" : "mal"}">${esc(t.msg)}</div>
+    <div class="vd-turno ${t.ok ? "ok" : "mal"}">${esc(t.msg)}${t.ok ? ` <button class="lnk" id="vd-cerrarcaja">Cerrar caja</button>` : ""}</div>
+    ${t.abrir ? '<button class="btn primario grande ancho" id="vd-abrircaja">🔓 Abrir caja del celular</button>' : ""}
     <input id="vd-q" class="vd-buscar" placeholder="Buscar producto por nombre…" autocomplete="off" value="${esc(VD.q || "")}">
     <ul id="vd-res" class="lista compacta"></ul>
     ${VD.carrito.length ? `<ul class="lista vd-lista">${VD.carrito.map((i, k) => `
@@ -753,6 +755,72 @@ async function vdBuscar(q) {
   if (!q.trim()) { res.innerHTML = ""; return; }
   const L = (await api("productos?q=" + encodeURIComponent(q.trim()))).slice(0, 8);
   res.innerHTML = L.map(p => `<li class="item" data-vdadd="${p.id}"><div class="txt"><b>${esc(p.nombre)}</b><div class="det">${clp(p.venta)} · stock ${p.existencia}</div></div></li>`).join("") || '<li class="vacio">Sin resultados</li>';
+}
+
+/* ---------- M-106 · abrir y cerrar la caja del celular ---------- */
+const cajaNum = v => Math.max(0, Math.round(+String(v || "").replace(/[^\d]/g, "")) || 0);
+function cajaAbrirHoja() {
+  const quien = (window.NUBE.estado().perfil || {}).nombre || "";
+  abrirHoja(`<h3>🔓 Abrir caja del celular</h3>
+    <p class="nota">Es una caja aparte de la del PC: el dinero que recibas aquí se cuenta al cerrar esta caja.</p>
+    <label class="campo">Dinero con que parte (fondo)<input id="cj-fondo" inputmode="numeric" placeholder="$0" autocomplete="off"></label>
+    <p class="nota">Abre: <b>${esc(quien)}</b></p>
+    <div class="vd-acc"><button class="btn" id="cj-cancel">Cancelar</button><button class="btn primario" id="cj-abrir">Abrir caja</button></div>`);
+  $("#cj-fondo").focus();
+  $("#cj-cancel").onclick = cerrarHoja;
+  $("#cj-abrir").onclick = async () => {
+    $("#cj-abrir").disabled = true;
+    try {
+      const c = await window.NUBE.abrirTurnoCel(cajaNum($("#cj-fondo").value));
+      cerrarHoja(); toast(`Caja celular ${c.numero} abierta con ${clp(c.fondo)}`, "ok"); vibrar(); pintarVender();
+    } catch (e) {
+      $("#cj-abrir").disabled = false;
+      toast(e.status ? e.message : "Para abrir la caja se necesita internet", "error");
+      if (/ya hay una caja/i.test(e.message)) { try { await window.NUBE.refrescarTurnoCel(); } catch (x) {} cerrarHoja(); pintarVender(); }
+    }
+  };
+}
+async function cajaCerrarHoja() {
+  try { await window.NUBE.refrescarTurnoCel(); } catch (e) {}
+  const c = window.NUBE.turnoCel();
+  if (!c) { toast("La caja del celular ya está cerrada", "error"); return pintarVender(); }
+  const k = c.totales || {}, esp = +k.esperado || +c.fondo || 0;
+  const fila = (a, b) => `<div class="vd-fila"><span>${a}</span><b>${b}</b></div>`;
+  abrirHoja(`<h3>Cerrar caja celular ${c.numero}</h3>
+    <p class="nota">Abierta por ${esc(c.abre_nombre || "")} a las ${new Date(c.abierta).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })} · ${k.tickets || 0} ventas por ${clp(k.vendido)}</p>
+    ${fila("Fondo", clp(c.fondo))}${fila("Ventas en efectivo", clp(k.Efectivo))}${fila("Tarjeta (no queda en caja)", clp(k.Tarjeta))}${fila("Transferencia (no queda en caja)", clp(k.Transferencia))}
+    <div class="vd-debe">Debe haber en caja <b>${clp(esp)}</b></div>
+    <label class="campo">Efectivo contado<input id="cj-contado" inputmode="numeric" placeholder="$0" autocomplete="off"></label>
+    <div id="cj-dif" class="vd-vuelto"></div>
+    <label class="campo">Nota (opcional)<input id="cj-nota" maxlength="200" placeholder="Ej: faltan $100 por vuelto mal dado"></label>
+    <div class="vd-acc"><button class="btn" id="cj-cancel">Cancelar</button><button class="btn primario" id="cj-cerrar" disabled>Cerrar caja</button></div>`);
+  const dif = () => {
+    const v = $("#cj-contado").value.trim(), d = cajaNum(v) - esp;
+    $("#cj-cerrar").disabled = !v;
+    $("#cj-dif").innerHTML = !v ? "" : d === 0 ? "✅ Cuadra" : d < 0 ? `Faltan <b>${clp(-d)}</b>` : `Sobran <b>${clp(d)}</b>`;
+  };
+  $("#cj-contado").oninput = dif;
+  $("#cj-contado").focus();
+  $("#cj-cancel").onclick = cerrarHoja;
+  $("#cj-cerrar").onclick = async () => {
+    $("#cj-cerrar").disabled = true;
+    try {
+      const r = await window.NUBE.cerrarTurnoCel(cajaNum($("#cj-contado").value), null, $("#cj-nota").value.trim());
+      const N = (S.resumen && S.resumen.cfg && S.resumen.cfg.neg) || {}, T = r.totales || {};
+      const texto = `${N.nom || "Comercializadora Jerez"}\nCierre caja celular ${r.numero} · ${new Date(r.cierre).toLocaleString("es-CL")}\n` +
+        `Abrió ${r.abre_nombre} · cerró ${r.cierra_nombre}\nVentas: ${T.tickets || 0} por ${clp(T.vendido)}\nEfectivo ${clp(T.Efectivo)} · Tarjeta ${clp(T.Tarjeta)} · Transferencia ${clp(T.Transferencia)}\n` +
+        `Fondo ${clp(r.fondo)}\nDebe haber ${clp(r.esperado)}\nContado ${clp(r.contado)}\nDiferencia ${clp(r.dif)}${r.nota ? "\n" + r.nota : ""}`;
+      abrirHoja(`<h3>${r.dif ? "⚠️" : "✅"} Caja celular ${r.numero} cerrada</h3>
+        <p class="nota">${r.dif === 0 ? "Cuadró." : r.dif < 0 ? "Faltan " + clp(-r.dif) + "." : "Sobran " + clp(r.dif) + "."} El cierre llega solo a Corte de caja del PC.</p>
+        <pre class="vd-ticket">${esc(texto)}</pre>
+        <div class="vd-acc"><a class="btn" href="https://wa.me/?text=${encodeURIComponent(texto)}" target="_blank" rel="noopener">Enviar por WhatsApp</a>
+        <button class="btn primario" id="cj-listo">Listo</button></div>`);
+      $("#cj-listo").onclick = () => { cerrarHoja(); pintarVender(); };
+    } catch (e) {
+      $("#cj-cerrar").disabled = false;
+      toast(e.status ? e.message : (e.message || "Para cerrar la caja se necesita internet"), "error");
+    }
+  };
 }
 
 function vdCobrar() {
@@ -796,10 +864,18 @@ async function vdConfirmar(tot, faltaStock) {
   const r = vdPago(tot, true);
   if (r.error) return toast(r.error, "error");
   if (faltaStock && !VD.armado) { VD.armado = true; $("#vd-ok").textContent = "Confirmar igual (stock insuficiente)"; return; }
-  const v = { id: nuevoId(), fecha: new Date().toISOString(), medio: VD.medio, pagos: r.pagos, recibido: r.recibido, vuelto: r.vuelto || 0, dispositivo: S.dispositivo,
+  const caja = window.NUBE.turnoCel();
+  if (!caja) { cerrarHoja(); return toast("La caja del celular está cerrada. Ábrela para vender.", "error"); }
+  const v = { id: nuevoId(), fecha: new Date().toISOString(), medio: VD.medio, pagos: r.pagos, recibido: r.recibido, vuelto: r.vuelto || 0, dispositivo: S.dispositivo, turno: caja.id,
               items: VD.carrito.map(i => ({ producto_id: i.producto_id, cod: i.cod, nom: i.nom, cant: i.cant, precio: i.precio, lista: i.lista, costo: i.costo, dep: i.dep })) };
   $("#vd-ok").disabled = true;
   const res = await window.NUBE.vender(v);
+  const tc = window.NUBE.turnoCel();
+  if (tc && tc.totales) {
+    tc.totales.tickets++; tc.totales.vendido += tot;
+    Object.entries(v.pagos).forEach(([k, m]) => { tc.totales[k] = (tc.totales[k] || 0) + m; });
+    tc.totales.esperado = (+tc.fondo || 0) + (tc.totales.Efectivo || 0);
+  }
   VD.carrito = []; vdGuardar(); VD.medio = "Efectivo";
   vdComprobante(v, tot, res.folio);
   pintarVender();
@@ -813,17 +889,19 @@ function vdComprobante(v, tot, folio) {
     <p class="nota">${folio ? "Ya está en la caja del PC (se imprime ahí si la caja está abierta)." : "Se enviará sola cuando vuelva internet."}</p>
     <pre class="vd-ticket">${esc(texto)}</pre>
     ${v.vuelto ? `<div class="vd-vuelto">Vuelto <b>${clp(v.vuelto)}</b></div>` : ""}
-    <div class="acciones"><a class="btn" href="https://wa.me/?text=${encodeURIComponent(texto)}" target="_blank" rel="noopener">Enviar por WhatsApp</a>
+    <div class="vd-acc"><a class="btn" href="https://wa.me/?text=${encodeURIComponent(texto)}" target="_blank" rel="noopener">Enviar por WhatsApp</a>
     <button class="btn primario" id="vd-nueva">Nueva venta</button></div>`);
   $("#vd-nueva").onclick = () => { cerrarHoja(); irA("vender"); };
 }
 
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-vdadd],[data-vdmenos],[data-vdmas],[data-vdquitar],[data-vdprecio],[data-vdmedio],#vd-cobrar,#vd-vaciar");
+  const t = e.target.closest("[data-vdadd],[data-vdmenos],[data-vdmas],[data-vdquitar],[data-vdprecio],[data-vdmedio],#vd-cobrar,#vd-vaciar,#vd-abrircaja,#vd-cerrarcaja");
   if (!t) return;
   const d = t.dataset;
   if (d.vdadd) { api("productos/" + d.vdadd).then(vdAgregar).catch(er => toast(er.message, "error")); return; }
   if (d.vdmedio) { VD.medio = d.vdmedio; vdCobrar(); return; }
+  if (t.id === "vd-abrircaja") return cajaAbrirHoja();
+  if (t.id === "vd-cerrarcaja") return cajaCerrarHoja();
   if (t.id === "vd-cobrar") return vdCobrar();
   if (t.id === "vd-vaciar") { VD.carrito = []; vdGuardar(); return pintarVender(); }
   const k = +(d.vdmenos ?? d.vdmas ?? d.vdquitar ?? d.vdprecio), l = VD.carrito[k];
@@ -878,3 +956,104 @@ async function latido() {
   // En PC: el campo manual queda listo para lectores USB
   if (matchMedia("(pointer:fine)").matches) $("#codigo-manual").focus();
 })();
+
+
+/* ---------------- M-107 · Reporte de compras (productos bajo el stock) ----------------
+   Misma regla que «Reposición» en la caja del PC: productos con mínimo y stock ≤ mínimo, más los agotados sin mínimo.
+   Cantidad sugerida: con ventas en los últimos 30 días, venta diaria × (días de cobertura + días de seguridad) − stock;
+   sin ventas, el doble del mínimo − stock (al menos 1). La cantidad se puede ajustar y cada producto marcar «comprado»;
+   la lista se comparte por WhatsApp o se copia. Las marcas y cantidades quedan guardadas en este teléfono. */
+const CP = { q: "", dep: "", cant: JSON.parse(leer("cp_cant", "{}")), hechos: JSON.parse(leer("cp_hechos", "{}")), lista: [] };
+const cpGuardar = () => { guardar("cp_cant", JSON.stringify(CP.cant)); guardar("cp_hechos", JSON.stringify(CP.hechos)); };
+
+async function datosComprar() {
+  if (!S.resumen) { try { await cargarResumen(); } catch (e) {} }
+  const cfg = (S.resumen && S.resumen.cfg) || {}, dias = (+cfg.cob || 15) + (+cfg.segd || 3);
+  const prods = await api("productos");
+  let v30 = null;
+  if (window.NUBE) { try { v30 = await window.NUBE.ventasPorProducto(); } catch (e) {} }
+  const u = (v30 && v30.u) || {};
+  return prods.filter(p => p.activo !== false && ((+p.minimo > 0 && +p.existencia <= +p.minimo) || (!(+p.minimo > 0) && +p.existencia <= 0)))
+    .map(p => {
+      const vend = +u[p.id] || 0, st = +p.existencia || 0, min = +p.minimo || 0;
+      const sug = vend ? Math.max(Math.ceil(vend / 30 * dias) - st, 1) : Math.max(2 * min - st, 1);
+      return { id: p.id, cod: p.codigo || "", nom: p.nombre, dep: p.departamento || "Sin departamento", st, min, vend, sug, costo: +p.costo || 0 };
+    });
+}
+
+async function pintarComprar() {
+  const cont = $("#cp");
+  if (!cont) return;
+  if (!CP.lista.length || Date.now() - (CP.cargado || 0) > 60000) {
+    try { CP.lista = await datosComprar(); CP.cargado = Date.now(); }
+    catch (e) { cont.innerHTML = `<p class="vacio">${esc(e.message || "No se pudo cargar el reporte")}</p>`; return; }
+  }
+  const cant = p => CP.cant[p.id] ?? p.sug;
+  const q = (CP.q || "").toLowerCase();
+  const deps = [...new Set(CP.lista.map(p => p.dep))].sort((a, b) => a.localeCompare(b, "es"));
+  const L = CP.lista.filter(p => (!CP.dep || p.dep === CP.dep) && (!q || (p.nom + " " + p.cod).toLowerCase().includes(q)));
+  const pend = L.filter(p => !CP.hechos[p.id]);
+  const total = pend.reduce((a, p) => a + cant(p) * p.costo, 0);
+  const grupos = {};
+  L.forEach(p => (grupos[p.dep] = grupos[p.dep] || []).push(p));
+  cont.innerHTML = `
+    <div class="kpis"><div class="kpi"><span>Por comprar</span><b>${pend.length}</b><small>de ${L.length} productos</small></div>
+      <div class="kpi"><span>Total a costo</span><b>${clp(total)}</b><small>sin los marcados</small></div></div>
+    <input id="cp-q" class="vd-buscar" placeholder="Buscar producto…" autocomplete="off" value="${esc(CP.q)}">
+    <select id="cp-dep" class="vd-buscar"><option value="">Todos los departamentos</option>${deps.map(d => `<option ${d === CP.dep ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
+    <div class="vd-acc"><button class="btn" id="cp-wsp">Enviar por WhatsApp</button><button class="btn" id="cp-copiar">Copiar lista</button></div>
+    ${L.length ? Object.keys(grupos).sort((a, b) => a.localeCompare(b, "es")).map(d => `<h3 class="cp-dep">${esc(d)}</h3><ul class="lista vd-lista">${grupos[d].map(p => `
+      <li class="vd-linea cp-linea${CP.hechos[p.id] ? " cp-hecho" : ""}">
+        <div class="vd-nom"><label class="cp-chk"><input type="checkbox" data-cphecho="${p.id}" ${CP.hechos[p.id] ? "checked" : ""}> ${esc(p.nom)}</label>
+          <small>Stock ${p.st} · mín. ${p.min}${p.vend ? ` · vendió ${p.vend} en 30 días` : " · sin ventas en 30 días"}${p.cod ? " · " + esc(p.cod) : ""}</small></div>
+        <div class="vd-cant"><button data-cpmenos="${p.id}">−</button><b>${cant(p)}</b><button data-cpmas="${p.id}">+</button></div>
+        <div class="vd-imp">${clp(cant(p) * p.costo)}<small>${clp(p.costo)} c/u</small></div></li>`).join("")}</ul>`).join("")
+      : `<p class="vacio">${CP.lista.length ? "Ningún producto coincide con la búsqueda." : "No hay productos bajo el stock. 🎉"}</p>`}
+    ${Object.keys(CP.hechos).length ? '<button class="btn ancho" id="cp-limpiar">Quitar las marcas de comprado</button>' : ""}`;
+}
+
+function textoCompra() {
+  const cant = p => CP.cant[p.id] ?? p.sug;
+  const L = CP.lista.filter(p => !CP.hechos[p.id] && (!CP.dep || p.dep === CP.dep));
+  const grupos = {};
+  L.forEach(p => (grupos[p.dep] = grupos[p.dep] || []).push(p));
+  const N = (S.resumen && S.resumen.cfg && S.resumen.cfg.neg) || {};
+  return `${N.nom || "Comercializadora Jerez"} · Pedido de compra ${new Date().toLocaleDateString("es-CL")}\n` +
+    Object.keys(grupos).sort((a, b) => a.localeCompare(b, "es")).map(d => `\n${d.toUpperCase()}\n` + grupos[d].map(p => `- ${cant(p)} x ${p.nom}${p.cod ? " (" + p.cod + ")" : ""}`).join("\n")).join("\n") +
+    `\n\n${L.length} productos · total estimado a costo ${clp(L.reduce((a, p) => a + cant(p) * p.costo, 0))}`;
+}
+
+document.addEventListener("click", async e => {
+  const t = e.target.closest("[data-cpmenos],[data-cpmas],#cp-wsp,#cp-copiar,#cp-limpiar,#btn-comprar,#cp-volver");
+  if (!t) return;
+  const d = t.dataset;
+  if (t.id === "btn-comprar") { CP.cargado = 0; return irA("comprar"); }
+  if (t.id === "cp-volver") return irA("ajustes");
+  if (t.id === "cp-wsp") return window.open("https://wa.me/?text=" + encodeURIComponent(textoCompra()), "_blank", "noopener");
+  if (t.id === "cp-copiar") {
+    try { await navigator.clipboard.writeText(textoCompra()); toast("Lista copiada", "ok"); }
+    catch (er) { abrirHoja(`<h3>Lista de compra</h3><textarea class="cp-texto" readonly>${esc(textoCompra())}</textarea>`); }
+    return;
+  }
+  if (t.id === "cp-limpiar") { CP.hechos = {}; cpGuardar(); return pintarComprar(); }
+  const id = d.cpmenos || d.cpmas, p = CP.lista.find(x => String(x.id) === String(id));
+  if (!p) return;
+  const c = CP.cant[p.id] ?? p.sug;
+  CP.cant[p.id] = d.cpmenos ? Math.max(1, c - 1) : c + 1;
+  cpGuardar(); pintarComprar();
+});
+document.addEventListener("change", e => {
+  if (e.target.dataset.cphecho) {
+    const id = e.target.dataset.cphecho;
+    if (e.target.checked) CP.hechos[id] = 1; else delete CP.hechos[id];
+    cpGuardar(); pintarComprar();
+  }
+  if (e.target.id === "cp-dep") { CP.dep = e.target.value; pintarComprar(); }
+});
+document.addEventListener("input", e => {
+  if (e.target.id === "cp-q") {
+    CP.q = e.target.value;
+    clearTimeout(CP.tq);
+    CP.tq = setTimeout(async () => { const pos = e.target.selectionStart; await pintarComprar(); const i = $("#cp-q"); if (i) { i.focus(); i.setSelectionRange(pos, pos); } }, 250);
+  }
+});
